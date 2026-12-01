@@ -558,10 +558,10 @@ public sealed class TrayContext : ApplicationContext
         {
             using var form = new SnippingForm();
             var dr = form.ShowDialog();
+            // The form hands its crop over rather than keeping it; a clone here left
+            // the original for the finalizer.
             if (dr == DialogResult.OK && form.Result != null)
-            {
-                cropped = (Bitmap)form.Result.Clone();
-            }
+                cropped = form.Result;
         }
         catch (Exception ex) { Log.Error("snip overlay failed", ex); ShowBalloon("Snip failed", ex.Message, ToolTipIcon.Error); return; }
 
