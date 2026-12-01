@@ -39,6 +39,8 @@ public sealed class LocalStt : IDisposable
                 throw new InvalidOperationException(
                     "local model is not downloaded — pick \"Download model…\" in the tray menu");
 
+            EnsureNativeRuntime();
+
             var sw = Stopwatch.StartNew();
             var cfg = new OfflineRecognizerConfig();
             cfg.ModelConfig.Transducer.Encoder = ModelDownload.PathOf("encoder.int8.onnx");
@@ -56,6 +58,23 @@ public sealed class LocalStt : IDisposable
             Log.Info($"local STT: Parakeet v3 loaded in {sw.ElapsedMilliseconds} ms " +
                      $"({cfg.ModelConfig.NumThreads} threads)");
         }
+    }
+
+    /// <summary>
+    /// Checks that the native sherpa-onnx runtime can be loaded before any
+    /// <see cref="OfflineRecognizer"/> is constructed. If the DLL is missing the
+    /// constructor throws, but the half-built object is still finalized later and its
+    /// finalizer calls into the same missing DLL — an exception on the finalizer
+    /// thread that kills the whole process. Failing here keeps it an ordinary error.
+    /// </summary>
+    private static void EnsureNativeRuntime()
+    {
+        const string Lib = "sherpa-onnx-c-api";
+        if (!System.Runtime.InteropServices.NativeLibrary.TryLoad(
+                Lib, typeof(OfflineRecognizer).Assembly, null, out _))
+            throw new InvalidOperationException(
+                $"local recognition unavailable: {Lib}.dll (or onnxruntime.dll) is missing next to " +
+                $"{Path.GetFileName(Environment.ProcessPath)} — reinstall GroqVoice");
     }
 
     /// <summary>Loads the model in the background so the first dictation isn't slow.</summary>
