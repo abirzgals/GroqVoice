@@ -78,6 +78,7 @@ public sealed class TrayContext : ApplicationContext
         _hotkey.ChordPressed  += OnChordPressed;
         _hotkey.ChordReleased += OnChordReleased;
         _hotkey.ScreenshotTriggered += OnScreenshotTriggered;
+        _rec.LimitReached += OnRecordingLimit;
 
         _tray.ContextMenuStrip = BuildMenu();
         RefreshHotkeyLabels();
@@ -557,10 +558,10 @@ public sealed class TrayContext : ApplicationContext
         {
             using var form = new SnippingForm();
             var dr = form.ShowDialog();
+            // The form hands its crop over rather than keeping it; a clone here left
+            // the original for the finalizer.
             if (dr == DialogResult.OK && form.Result != null)
-            {
-                cropped = (Bitmap)form.Result.Clone();
-            }
+                cropped = form.Result;
         }
         catch (Exception ex) { Log.Error("snip overlay failed", ex); ShowBalloon("Snip failed", ex.Message, ToolTipIcon.Error); return; }
 
@@ -636,7 +637,7 @@ public sealed class TrayContext : ApplicationContext
         if (_snipping) { Log.Info("chord pressed while snipping, ignoring"); return; }
         try
         {
-            _rec.Start(_cfg.InputDeviceContains);
+            _rec.Start(_cfg.InputDeviceContains, _cfg.MaxRecording);
             Log.Info("recording started");
             _ui.Post(_ => { _tray.Icon = _recIcon; _tray.Text = "GroqVoice — recording…"; }, null);
             if (_cfg.PlayFeedbackSounds) Click.High();
@@ -646,6 +647,25 @@ public sealed class TrayContext : ApplicationContext
             Log.Error("mic start failed", ex);
             _ui.Post(_ => ShowBalloon("Mic error", ex.Message, ToolTipIcon.Error), null);
         }
+    }
+
+    /// <summary>
+    /// The take reached <see cref="Config.MaxRecording"/> — most likely a toggle left
+    /// on. It ends the way a stop tap would, so the hotkey stays in step, and what
+    /// was said is transcribed as usual. Raised on the capture thread.
+    /// </summary>
+    private void OnRecordingLimit()
+    {
+        _ui.Post(_ =>
+        {
+            if (!_rec.IsRecording || !_rec.AtLimit) return;   // already stopped, or a newer take
+            var minutes = _cfg.MaxRecording.TotalMinutes;
+            Log.Warn($"recording reached the {minutes:0.#}-minute limit — stopping it");
+            ShowBalloon("Recording stopped",
+                $"A dictation can run {minutes:0.#} minutes at most. What was said is being transcribed.",
+                ToolTipIcon.Warning);
+            if (!_hotkey.EndDictation()) OnChordReleased(clean: true);
+        }, null);
     }
 
     private void OnChordReleased(bool clean)
