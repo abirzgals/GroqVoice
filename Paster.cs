@@ -194,14 +194,8 @@ public static class Paster
         });
     }
 
-    /// <summary>Clipboard calls need an STA thread; this is the only place that makes one.</summary>
-    private static void RunSta(Action action)
-    {
-        var t = new Thread(() => action());
-        t.SetApartmentState(ApartmentState.STA);
-        t.Start();
-        t.Join();
-    }
+    /// <summary>Clipboard calls need an STA thread; they all share <see cref="StaThread"/>.</summary>
+    private static void RunSta(Action action) => StaThread.Run(action);
 
     private static void SetClipboard(string text, bool keepPrevious, out string? previous)
     {

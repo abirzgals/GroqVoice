@@ -291,6 +291,7 @@ Dockup: докап, докапп
 | [TrayContext.cs](TrayContext.cs) | NotifyIcon + меню, оркестровка pipeline |
 | [Hotkey.cs](Hotkey.cs) | `WH_KEYBOARD_LL` chord detector, не глотает клавиши (OS shortcuts работают) |
 | [Recorder.cs](Recorder.cs) | NAudio `WaveInEvent`, 16 kHz mono PCM → in-memory WAV, peak amplitude |
+| [StaThread.cs](StaThread.cs) | one long-lived STA thread (with a message pump) for all clipboard calls |
 | [Groq.cs](Groq.cs) | shared `HttpClient`, `/audio/transcriptions` + `/chat/completions` |
 | [Paster.cs](Paster.cs) | clipboard + `SendInput` Ctrl+V; ждёт релиза модификаторов до 300 ms; восстанавливает клипборд |
 | [Vocabulary.cs](Vocabulary.cs) | словарь с hot-reload по mtime |
