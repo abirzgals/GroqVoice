@@ -88,6 +88,8 @@ public sealed class SettingsForm : Form
                   v => _cfg.MinRecordingSeconds = (double)v, decimals: 2);
         AddNumber(rows, "Treat quieter than this as silence (% of full scale)", (decimal)_cfg.SilencePeakPercent, 0, 100,
                   v => _cfg.SilencePeakPercent = (double)v, decimals: 2);
+        AddNumber(rows, "Stop a recording after (minutes)", (decimal)_cfg.MaxRecording.TotalMinutes, 1, 60,
+                  v => _cfg.MaxRecordingMinutes = (double)v);
         AddNumber(rows, "Entries kept in history (0 = off)", _cfg.HistorySize, 0, 1000,
                   v => _cfg.HistorySize = (int)v);
 

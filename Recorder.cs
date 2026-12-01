@@ -8,20 +8,33 @@ namespace GroqVoice;
 /// WASAPI shared-mode capture. The device is shared with other apps —
 /// nothing is held open between recordings, and even during a recording the
 /// mic is not exclusive (Discord, Zoom, OBS, etc. can all read the same stream
-/// in parallel). We capture at the device's native mix format and only resample
-/// to 16 kHz mono int16 on Stop(), so the hot path is light.
+/// in parallel). Each capture packet is turned into 16 kHz mono int16 as it
+/// arrives, so a take only ever holds the audio the engines will be sent — a
+/// twelfth of the 48 kHz stereo float most devices deliver — and it stops growing
+/// once it reaches the length limit given to <see cref="Start"/>.
 /// </summary>
 public sealed class Recorder : IDisposable
 {
+    private readonly object _gate = new();   // capture thread vs Stop()
     private WasapiCapture? _capture;
     private MMDevice? _device;
     private MMDeviceEnumerator? _enumerator;
-    private MemoryStream? _native;
+    private To16kMono? _take;
     private WaveFormat? _nativeFormat;
     private int _peakAbs;
+    private int _limitRaised;
     private bool _running;
 
+    /// <summary>
+    /// Raised once, on the capture thread, when the take reaches its length limit.
+    /// Audio after that point is dropped; the caller is expected to end the take.
+    /// </summary>
+    public event Action? LimitReached;
+
     public bool IsRecording => _running;
+
+    /// <summary>True while the current take is full — tells a late <see cref="LimitReached"/> from a fresh take.</summary>
+    public bool AtLimit { get { lock (_gate) return _take?.Full == true; } }
     /// <summary>Peak absolute amplitude scaled to 0..32768, computed in native format.</summary>
     public int LastPeakAbs => _peakAbs;
 
@@ -64,17 +77,21 @@ public sealed class Recorder : IDisposable
         return names;
     }
 
-    /// <summary>Opens the matching (or default communications) device and starts shared-mode capture.</summary>
-    public void Start(string? nameContains)
+    /// <summary>
+    /// Opens the matching (or default communications) device and starts shared-mode
+    /// capture. At most <paramref name="maxDuration"/> of audio is kept.
+    /// </summary>
+    public void Start(string? nameContains, TimeSpan maxDuration)
     {
         if (_running) return;
         _peakAbs = 0;
-        _native = new MemoryStream();
+        _limitRaised = 0;
         _enumerator = new MMDeviceEnumerator();
         _device = ResolveDevice(_enumerator, nameContains);
         // WasapiCapture defaults to shared mode — what we want.
         _capture = new WasapiCapture(_device, useEventSync: false, audioBufferMillisecondsLength: 100);
         _nativeFormat = _capture.WaveFormat;
+        lock (_gate) _take = new To16kMono(_nativeFormat, maxDuration);
         Log.Info($"WASAPI start: {_device.FriendlyName} | {_nativeFormat.SampleRate} Hz, {_nativeFormat.Channels} ch, {_nativeFormat.Encoding}, {_nativeFormat.BitsPerSample}-bit");
         _capture.DataAvailable += OnData;
         _capture.RecordingStopped += (_, e) =>
@@ -101,8 +118,20 @@ public sealed class Recorder : IDisposable
 
     private void OnData(object? sender, WaveInEventArgs e)
     {
-        _native!.Write(e.Buffer, 0, e.BytesRecorded);
-        UpdatePeak(e.Buffer, e.BytesRecorded);
+        bool full;
+        lock (_gate)
+        {
+            var take = _take;
+            if (take == null || take.Full) return;   // after Stop(), or past the limit
+            UpdatePeak(e.Buffer, e.BytesRecorded);
+            take.Add(e.Buffer, e.BytesRecorded);
+            full = take.Full;
+        }
+        if (full && Interlocked.Exchange(ref _limitRaised, 1) == 0)
+        {
+            try { LimitReached?.Invoke(); }
+            catch (Exception ex) { Log.Error("recording limit handler failed", ex); }
+        }
     }
 
     private void UpdatePeak(byte[] buf, int bytes)
@@ -143,42 +172,79 @@ public sealed class Recorder : IDisposable
         _device?.Dispose(); _device = null;
         _enumerator?.Dispose(); _enumerator = null;
 
-        var native = _native?.ToArray() ?? Array.Empty<byte>();
-        _native?.Dispose(); _native = null;
-        var fmt = _nativeFormat;
+        To16kMono? take;
+        lock (_gate) { take = _take; _take = null; }
         _nativeFormat = null;
-        if (fmt == null) return null;
+        if (take == null) return null;
 
-        int minBytes = fmt.AverageBytesPerSecond / 4; // ≥ 250 ms of native audio
-        if (native.Length < minBytes) return null;
-
-        return ConvertTo16kMonoWav(native, fmt);
+        // ≥ 250 ms of audio
+        if (take.Bytes < take.Format.AverageBytesPerSecond / 4) return null;
+        return take.ToWav();
     }
 
-    private static byte[] ConvertTo16kMonoWav(byte[] data, WaveFormat src)
+    public void Dispose()
     {
-        using var inMs = new MemoryStream(data);
-        using var raw = new RawSourceWaveStream(inMs, src);
-        ISampleProvider sp = raw.ToSampleProvider();
-        if (src.Channels > 1) sp = sp.ToMono();
+        try { _capture?.StopRecording(); } catch { }
+        _capture?.Dispose();
+        _device?.Dispose();
+        _enumerator?.Dispose();
+        lock (_gate) _take = null;
+    }
+}
+
+/// <summary>
+/// Converts capture packets from the device's mix format to 16 kHz mono int16 as
+/// they arrive — the NAudio chain the whole take used to go through on Stop, now
+/// fed one packet at a time — and keeps only the converted audio, up to a limit.
+/// </summary>
+internal sealed class To16kMono
+{
+    private readonly BufferedWaveProvider _in;
+    private readonly IWaveProvider _out;
+    private readonly MemoryStream _pcm = new();
+    private readonly byte[] _chunk = new byte[16 * 1024];
+    private readonly long _maxBytes;
+
+    public To16kMono(WaveFormat native, TimeSpan maxDuration)
+    {
+        // Holds one packet at a time: every Add drains it straight away. ReadFully
+        // must be off, or an empty buffer reads as an endless stream of silence.
+        _in = new BufferedWaveProvider(native) { ReadFully = false, DiscardOnBufferOverflow = true };
+        ISampleProvider sp = _in.ToSampleProvider();
+        if (native.Channels > 1) sp = sp.ToMono();
         if (sp.WaveFormat.SampleRate != 16000)
             sp = new WdlResamplingSampleProvider(sp, 16000);
-        var wp = new SampleToWaveProvider16(sp);
+        _out = new SampleToWaveProvider16(sp);
 
-        using var pcmMs = new MemoryStream();
-        var buf = new byte[4096];
-        int n;
-        while ((n = wp.Read(buf, 0, buf.Length)) > 0) pcmMs.Write(buf, 0, n);
-        return WrapWav(pcmMs.ToArray(), wp.WaveFormat);
+        long max = (long)(maxDuration.TotalSeconds * _out.WaveFormat.AverageBytesPerSecond);
+        _maxBytes = Math.Clamp(max, 0, int.MaxValue / 2) & ~1L;   // whole samples
     }
 
-    private static byte[] WrapWav(byte[] pcm, WaveFormat fmt)
+    public WaveFormat Format => _out.WaveFormat;
+    public long Bytes => _pcm.Length;
+    public bool Full => _pcm.Length >= _maxBytes;
+
+    /// <summary>Converts one capture packet; whatever lies past the limit is dropped.</summary>
+    public void Add(byte[] buffer, int count)
     {
-        using var ms = new MemoryStream();
-        using (var bw = new BinaryWriter(ms, System.Text.Encoding.ASCII, leaveOpen: true))
+        _in.AddSamples(buffer, 0, count);
+        int n;
+        while ((n = _out.Read(_chunk, 0, _chunk.Length)) > 0)
+        {
+            int room = (int)Math.Min(n, _maxBytes - _pcm.Length);
+            if (room > 0) _pcm.Write(_chunk, 0, room);
+        }
+    }
+
+    public byte[] ToWav()
+    {
+        var fmt = Format;
+        int len = (int)_pcm.Length;
+        var wav = new byte[44 + len];
+        using (var bw = new BinaryWriter(new MemoryStream(wav), System.Text.Encoding.ASCII))
         {
             bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
-            bw.Write(36 + pcm.Length);
+            bw.Write(36 + len);
             bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVE"));
             bw.Write(System.Text.Encoding.ASCII.GetBytes("fmt "));
             bw.Write(16);
@@ -189,18 +255,9 @@ public sealed class Recorder : IDisposable
             bw.Write((short)fmt.BlockAlign);
             bw.Write((short)fmt.BitsPerSample);
             bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));
-            bw.Write(pcm.Length);
-            bw.Write(pcm);
+            bw.Write(len);
         }
-        return ms.ToArray();
-    }
-
-    public void Dispose()
-    {
-        try { _capture?.StopRecording(); } catch { }
-        _capture?.Dispose();
-        _device?.Dispose();
-        _enumerator?.Dispose();
-        _native?.Dispose();
+        Buffer.BlockCopy(_pcm.GetBuffer(), 0, wav, 44, len);
+        return wav;
     }
 }

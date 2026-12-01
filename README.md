@@ -213,6 +213,7 @@ cd GroqVoice
 | `inputDeviceContains` | `""` | Substring имени микрофона. Пусто = system default. Удобнее переключать через Tray → Microphone. |
 | `minRecordingSeconds` | `1.0` | Записи короче этого не уходят в Groq. |
 | `silencePeakPercent` | `1.0` | Порог тишины в % от full-scale 16-bit. Записи тише этого отбрасываются. |
+| `maxRecordingMinutes` | `10` | Запись останавливается сама через столько минут (1–60) и распознаётся как обычно — страховка от забытого toggle. Локальный движок режет длинную запись на куски до 30 с, чтобы память не росла. |
 | `historySize` | `50` | Сколько результатов хранить в `history.jsonl`. `0` — не вести историю. |
 | `editSelection` | `true` | Правка выделенного текста голосом (проба Ctrl+C, нужен ключ). |
 | `saveLastWav` | `true` | Сохранять последнюю запись в `last.wav` для отладки. |
@@ -290,7 +291,7 @@ Dockup: докап, докапп
 | [Program.cs](Program.cs) | single-instance Mutex, message pump, AppDomain-level error logging |
 | [TrayContext.cs](TrayContext.cs) | NotifyIcon + меню, оркестровка pipeline |
 | [Hotkey.cs](Hotkey.cs) | `WH_KEYBOARD_LL` chord detector, не глотает клавиши (OS shortcuts работают) |
-| [Recorder.cs](Recorder.cs) | NAudio `WaveInEvent`, 16 kHz mono PCM → in-memory WAV, peak amplitude |
+| [Recorder.cs](Recorder.cs) | NAudio WASAPI shared capture, converted to 16 kHz mono PCM as it arrives, length limit, peak amplitude |
 | [StaThread.cs](StaThread.cs) | one long-lived STA thread (with a message pump) for all clipboard calls |
 | [Groq.cs](Groq.cs) | shared `HttpClient`, `/audio/transcriptions` + `/chat/completions` |
 | [Paster.cs](Paster.cs) | clipboard + `SendInput` Ctrl+V; ждёт релиза модификаторов до 300 ms; восстанавливает клипборд |

@@ -80,6 +80,13 @@ public sealed class Config
     // peak amplitude (% of full scale) below which a recording is treated as silent and dropped
     [JsonPropertyName("silencePeakPercent")] public double SilencePeakPercent { get; set; } = 1.0;
 
+    // A recording stops by itself after this many minutes (1–60) and is transcribed
+    // as usual. Catches a toggle left on by accident: one ran for 30 minutes.
+    [JsonPropertyName("maxRecordingMinutes")] public double MaxRecordingMinutes { get; set; } = 10;
+
+    [JsonIgnore]
+    public TimeSpan MaxRecording => TimeSpan.FromMinutes(Math.Clamp(MaxRecordingMinutes, 1, 60));
+
     // user-assignable hotkeys, as text ("Win+Ctrl", "Ctrl+Shift+S", "F13").
     // Modifier-only combos need two modifiers; anything unparsable falls back to
     // the default and is noted in the log. Laptop Fn keys cannot be bound —

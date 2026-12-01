@@ -438,6 +438,27 @@ public sealed class Hotkey : IDisposable
         if (fireDirty) try { ChordReleased?.Invoke(false); } catch { }
     }
 
+    /// <summary>
+    /// Ends the dictation from outside the keyboard — the recording reached its length
+    /// limit. Leaves the state machine idle, exactly as a stop tap would, so the next
+    /// press starts a new take instead of being read as "stop", and reports a clean
+    /// release so what was said is kept. False if no dictation was active.
+    /// </summary>
+    public bool EndDictation()
+    {
+        bool fire;
+        lock (_smLock)
+        {
+            fire = _recordingActive || _mode == Mode.Toggle || _waitingForSecondTap;
+            _recordingActive = false;
+            _mode = Mode.Idle;
+            _waitingForSecondTap = false;
+            CancelDoubleTapTimerLocked();
+        }
+        if (fire) try { ChordReleased?.Invoke(true); } catch { }
+        return fire;
+    }
+
     public void Dispose()
     {
         if (_hookId != IntPtr.Zero)
